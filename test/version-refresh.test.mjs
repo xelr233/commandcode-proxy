@@ -29,7 +29,7 @@ async function upstreamVersion(s) {
   }, AUTH);
   await r.text();
   const g = s.mock.lastGenerate();
-  assert.ok(g, '应至少产生一条 /alpha/generate');
+  assert.ok(g, '应至少产生一条 /v1/generate');
   return g.headers['x-command-code-version'];
 }
 
