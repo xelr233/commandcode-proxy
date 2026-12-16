@@ -584,7 +584,7 @@ Aligned line-by-line against the official npm package source (`command-code@1.96
 
 `config.environment` and `config.workingDir` come from `DEVICE_PROFILE` (not from the host), and `skills` is `null` (not an empty string).
 
-Conditional fields: `system` (extracted from `system` messages), `temperature`, `reasoning_effort`, `tools` (mapped to CC `input_schema` format), `tool_choice`, `parallel_tool_calls`. When a `prompt_cache_key` is present (or the client already set `cache_control`), the breakpoint lands on the last system block — caching is prefix-based and system is that prefix.
+Conditional fields: `system` (extracted from `system` messages), `temperature`, `reasoning_effort`, `tools` (mapped to CC `input_schema` format), `tool_choice`, `parallel_tool_calls`. Whenever the client did not set its own `cache_control`, the proxy **always** puts a breakpoint on the last system block — matching the official CLI's `toWireSystem`, which marks its base/context system sections regardless of any `prompt_cache_key`. Caching is prefix-based and system is that prefix; without this, a plain OpenAI client (most do not send `prompt_cache_key`) arrives upstream with no breakpoint at all, so models that rely on explicit breakpoints recompute the whole prefix every turn.
 
 ### CC API Image Message Format
 
