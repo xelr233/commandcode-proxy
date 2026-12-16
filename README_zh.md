@@ -566,7 +566,7 @@ Anthropic SDK 通过 `x-api-key` 头鉴权——代理已原生支持（无需 `
 
 `config.environment` / `config.workingDir` 都取自 `DEVICE_PROFILE`（不是宿主真实值），`skills` 发 `null`（不是空串）。
 
-条件字段：`system`（从 system 消息提取）、`temperature`、`reasoning_effort`、`tools`（映射为 CC `input_schema` 格式）、`tool_choice`、`parallel_tool_calls`。给了 `prompt_cache_key`（或客户端自带 `cache_control` 断点）时，断点会落在 system 的最后一块上 —— 缓存按前缀计，system 正是最前那段前缀。
+条件字段：`system`（从 system 消息提取）、`temperature`、`reasoning_effort`、`tools`（映射为 CC `input_schema` 格式）、`tool_choice`、`parallel_tool_calls`。**只要客户端没自带 `cache_control` 断点，就无条件在 system 最后一块打上断点**（对齐官方 CLI 的 `toWireSystem`：它对 base/context 两个 system 段始终带 `cache_control`，与有没有 `prompt_cache_key` 无关）。缓存按前缀计，system 正是最前那段前缀；否则纯 OpenAI 客户端（大多不发 `prompt_cache_key`）发到上游的请求里一个断点都没有，依赖显式断点的模型会每轮重算整段前缀。
 
 ### CC API 图片消息格式
 

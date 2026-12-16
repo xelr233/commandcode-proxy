@@ -688,7 +688,7 @@ function getDateStr() {
  * @returns {CcRequestBody}
  */
 function buildCcRequest(openaiReq) {
-  const { model, messages, max_tokens, temperature, tools, stream, reasoning_effort, tool_choice, parallel_tool_calls, prompt_cache_key } = openaiReq;
+  const { model, messages, max_tokens, temperature, tools, stream, reasoning_effort, tool_choice, parallel_tool_calls } = openaiReq;
 
   // 提取系统提示：OpenAI 的 system / developer 都映射为系统提示。
   // 形态对齐 CLI 的 toWireSystem —— **块数组**，非最后一块补 \n，cache_control 逐块保留。
@@ -799,11 +799,14 @@ function buildCcRequest(openaiReq) {
   });
 
   // 缓存断点：system 是块数组，断点可以原样留在 system 上（CLI 的 systemSections[].cache 同义）。
-  // 客户端已在任意消息块 / system 块上打过断点就保留；否则若给了 OpenAI 系的 prompt_cache_key，
-  // 把断点落在 system 最后一块 —— 缓存按前缀计算，system 正是最前的那段前缀。
+  // 官方 CLI 的 toWireSystem 对自己 base/context 两个 system 段**始终**带 cache_control，
+  // 与客户端给不给 prompt_cache_key 无关。这里同样无条件在 system 最后一块打点（没有客户端
+  // 自带断点时）—— 否则纯 OpenAI 客户端（多数不发 prompt_cache_key）发上去一个断点都没有，
+  // 靠显式断点的模型（非 DeepSeek 系）连 system 前缀都不进缓存，TTFT 会随上下文线性上涨。
+  // 客户端已在任意消息块 / system 块上打过断点就保留，不重复打。
   const hasCacheMarker = systemBlocks.some(b => b.cache_control) || ccMessages.some(msg =>
     Array.isArray(msg.content) && msg.content.some(part => part?.cache_control));
-  if (prompt_cache_key && !hasCacheMarker && systemBlocks.length) {
+  if (!hasCacheMarker && systemBlocks.length) {
     systemBlocks[systemBlocks.length - 1].cache_control = { type: 'ephemeral' };
   }
 
