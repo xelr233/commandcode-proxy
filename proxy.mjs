@@ -1111,6 +1111,26 @@ function normalizeUsage(u) {
   }
 }
 
+// 新版 CC 可能把「本请求的缓存写入 token」单独放在 cache-write-tokens 事件里，
+// 而不是 finish.totalUsage.inputTokenDetails.cacheWriteTokens。CLI 的 consumeStream
+// 在最终值为 0 时用该事件兜底（command-code@1.96.2 的 readCapturedCacheWriteTokens）。
+// 这里沿用同样口径：finish 已给出非 0 值时仍以 finish 为准。
+function readCapturedCacheWriteTokens(event) {
+  const n = event?.cacheWriteTokens;
+  return typeof n === 'number' && Number.isFinite(n) && n >= 0 ? n : undefined;
+}
+
+function applyCacheWriteTokensFallback(usage, captured) {
+  if (!usage || captured === undefined) return;
+  const details = usage.inputTokenDetails;
+  const final = typeof details?.cacheWriteTokens === 'number' ? details.cacheWriteTokens : 0;
+  if (final !== 0) return;
+  usage.inputTokenDetails = {
+    ...(details && typeof details === 'object' ? details : {}),
+    cacheWriteTokens: captured,
+  };
+}
+
 // CC 的 inputTokens 是「总数」（含缓存命中部分），而 Anthropic 的 input_tokens 只计
 // 非缓存部分 —— 官方 SDK 注释：Total input tokens in a request is the summation of
 // `input_tokens`, `cache_creation_input_tokens`, and `cache_read_input_tokens`。
@@ -2522,6 +2542,7 @@ async function* createAnthropicSseTranslator(response, model, messageId, ctx) {
   let outputTokens = 0;
   let cachedInputTokens = 0;
   let cacheWriteTokens = 0;
+  let capturedCacheWriteTokens;
   let noCacheTokens = -1;   // -1 = 上游未提供该字段，改用减法兜底
   let stopReason = null;
   // 归一化后的 finishReason（mapAnthropicStopReason 之前的值），用于判定「是否正常结束」
@@ -2716,7 +2737,13 @@ async function* createAnthropicSseTranslator(response, model, messageId, ctx) {
             break;
           }
 
-          case 'reasoning-end': case 'provider-metadata': case 'cache-write-tokens': case 'tool-input-start': case 'tool-input-delta': case 'tool-input-end': case 'tool-error': case 'text-end':
+          case 'cache-write-tokens': {
+            const captured = readCapturedCacheWriteTokens(event);
+            if (captured !== undefined) capturedCacheWriteTokens = captured;
+            break;
+          }
+
+          case 'reasoning-end': case 'provider-metadata': case 'tool-input-start': case 'tool-input-delta': case 'tool-input-end': case 'tool-error': case 'text-end':
             // Silent - no user-visible content
             break;
           default:
@@ -2724,6 +2751,11 @@ async function* createAnthropicSseTranslator(response, model, messageId, ctx) {
             break;
         }
       }
+    }
+
+    // CLI 口径：finish 没给出缓存写入量（0/缺省）时，用 cache-write-tokens 事件兜底。
+    if (!cacheWriteTokens && capturedCacheWriteTokens !== undefined) {
+      cacheWriteTokens = capturedCacheWriteTokens;
     }
 
     // 无论上游是否回报 usage，都把本地计数同步进 ctx（零输出判定与超时日志依赖它）。
@@ -3138,7 +3170,7 @@ async function handleMessages(req, res) {
       // 读完一轮 CC NDJSON。超时 / 读错误直接抛给外层 catch，外层日志用的 fullText、
       // lastCcEvent、bytesReceived、reader 在这里持续更新。
       const readRound = async (resp) => {
-        const round = { text: '', thinking: '', toolCalls: null, finishReason: 'stop', sawFinish: false, usage: null, upstreamError: null };
+        const round = { text: '', thinking: '', toolCalls: null, finishReason: 'stop', sawFinish: false, usage: null, upstreamError: null, capturedCacheWriteTokens: undefined };
         reader = resp.body.getReader();
         const decoder = new TextDecoder();
         let buf = '';
@@ -3187,9 +3219,14 @@ async function handleMessages(req, res) {
                 // text-start / start / start-step / reasoning-start 原先只在流式路径被识别，
                 // 非流式路径会掉进 default 打成 'Unknown CC event type' —— 上游每个响应都会发，
                 // 于是线上刷屏。它们本身不携带内容（内容在 text-delta），纯粹是噪音。
+                case 'cache-write-tokens': {
+                  const captured = readCapturedCacheWriteTokens(event);
+                  if (captured !== undefined) round.capturedCacheWriteTokens = captured;
+                  break;
+                }
                 case 'text-start': case 'text-end': case 'start': case 'start-step':
                 case 'reasoning-start': case 'reasoning-end':
-                case 'provider-metadata': case 'cache-write-tokens': case 'tool-input-start': case 'tool-input-delta': case 'tool-input-end':
+                case 'provider-metadata': case 'tool-input-start': case 'tool-input-delta': case 'tool-input-end':
                 case 'tool-error':
                   // Silent - no user-visible content
                   break;
@@ -3244,6 +3281,7 @@ async function handleMessages(req, res) {
         // 内容长度估算输出 token，避免客户端展示/记账为 0
         const u = r.usage || {};
         normalizeUsage(u);
+        applyCacheWriteTokensFallback(r.usage, r.capturedCacheWriteTokens);
         const estOut = Math.max(1,
           Math.ceil((r.text.length + r.thinking.length) / 4) + (r.toolCalls ? r.toolCalls.length * 20 : 0));
         agg.input += anthropicInputTokens(u);
@@ -3836,6 +3874,7 @@ function createResponsesSseTranslator(model, responseId, created) {
   let outputIndex = 0;
   const doneItems = [];
   let usage = null;
+  let capturedCacheWriteTokens;
   let textAcc = '';
   let finishReason = null;
   // 是否见过完成信号（见 incompleteUpstreamDetail 的口径说明）
@@ -4003,6 +4042,12 @@ function createResponsesSseTranslator(model, responseId, created) {
           break;
         }
 
+        case 'cache-write-tokens': {
+          const captured = readCapturedCacheWriteTokens(event);
+          if (captured !== undefined) capturedCacheWriteTokens = captured;
+          break;
+        }
+
         default: break;
       }
       return out.length ? out : null;
@@ -4026,6 +4071,7 @@ function createResponsesSseTranslator(model, responseId, created) {
       // 'pause_turn' 同样是「后面还有内容没发完」，规范要求 status=incomplete。
       const truncated = finishReason === 'length';
       const paused = finishReason === 'pause_turn';
+      applyCacheWriteTokensFallback(usage, capturedCacheWriteTokens);
       out.push(sse(truncated || paused ? 'response.incomplete' : 'response.completed', {
         response: Object.assign(baseResponse(truncated || paused ? 'incomplete' : 'completed', doneItems.slice()), {
           output_text: textAcc,
@@ -4265,6 +4311,7 @@ async function handleResponses(req, res) {
       let fullText = '';
       let thinkingText = '';
       let usage = null;
+      let capturedCacheWriteTokens;
       let finishReason = 'stop';
       let sawFinish = false;
       let upstreamError = null;
@@ -4319,9 +4366,14 @@ async function handleResponses(req, res) {
             //（text-start / text-end / start / start-step / reasoning-start / reasoning-end /
             //  provider-metadata / tool-input-* / tool-error）全部掉进 default 打成
             // 'Unknown CC event type'，线上刷屏、把真正的错误淹掉。
+            case 'cache-write-tokens': {
+              const captured = readCapturedCacheWriteTokens(event);
+              if (captured !== undefined) capturedCacheWriteTokens = captured;
+              break;
+            }
             case 'text-start': case 'text-end': case 'start': case 'start-step':
             case 'reasoning-start': case 'reasoning-end':
-            case 'provider-metadata': case 'cache-write-tokens': case 'tool-input-start': case 'tool-input-delta': case 'tool-input-end':
+            case 'provider-metadata': case 'tool-input-start': case 'tool-input-delta': case 'tool-input-end':
             case 'tool-error':
               // Silent - no user-visible content
               break;
@@ -4373,6 +4425,7 @@ async function handleResponses(req, res) {
 
       consecutiveTimeouts = 0;
       echoOpts.finishReason = finishReason;
+      applyCacheWriteTokensFallback(usage, capturedCacheWriteTokens);
       sendJSON(res, 200, buildResponsesObject(
         responseId, model, created, fullText, thinkingText, toolCalls, usage, echoOpts));
     }
