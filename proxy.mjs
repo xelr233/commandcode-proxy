@@ -210,13 +210,13 @@ function generateFingerprint(apiKey) {
   };
 }
 
-// ── CC CLI 版本：启动拉取 + 每 24 小时刷新 ─────────────
-// x-command-code-version 与 lifecycle.cliVersion 跟随 npm 上 command-code 的最新版：
-// 启动立即拉一次，之后按 CC_VERSION_REFRESH_MS（默认 24h）刷新。拉取失败或返回
-// 非法版本时保留当前值，不阻塞启动与请求。CC_VERSION 可固定版本并关闭自动拉取。
-// 协议形状以本仓库已对齐的 command-code@1.96.2 为基线（1.95.0 起端点改用 /v1/ 前缀）；
-// 自动更新只改版本号，若新版本带来协议变化，需要按新包复核实现。
-const CC_FALLBACK_VERSION = '1.96.2';
+// wire 协议基线：逐字对齐 command-code@1.96.2 源码（1.95.0 起端点改名，旧 `/alpha/*` 前缀已废弃）。
+// 版本号本身跟随 npm 上 command-code 的最新版：启动拉取 + 每 24 小时刷新，
+// 因为上游会用 minVersion 卡版本（旧版本直接 403 upgrade_required）。
+// 形状仍以 CC_ALIGNED_VERSION 为基线：npm 出现更新版本时只打漂移告警，提示需要按新包复核 wire 形状，
+// 但版本号继续跟随，避免「自称最新版、却说旧方言」长期累积。
+const CC_ALIGNED_VERSION = '1.96.2';
+const CC_FALLBACK_VERSION = CC_ALIGNED_VERSION;
 const CC_VERSION_REFRESH_MS = (() => {
   const ms = Number.parseInt(process.env.CC_VERSION_REFRESH_MS ?? '', 10);
   return Number.isFinite(ms) && ms >= 0 ? ms : 24 * 60 * 60 * 1000; // 0 = 关闭启动拉取与定时刷新
@@ -263,6 +263,12 @@ function refreshCCVersion() {
       log('info', 'CC CLI version updated from npm', { version: latest, previous, source: url });
     } else {
       log('info', 'CC CLI version is current', { version: latest, source: url });
+    }
+    // 版本号跟随 npm，但协议形状还没按新包复核过 → 提醒重新对齐
+    if (latest !== CC_ALIGNED_VERSION) {
+      log('warn', 'CC CLI version drift: protocol may have changed, re-align from the npm package', {
+        aligned: CC_ALIGNED_VERSION, latest,
+      });
     }
   }).catch((e) => {
     log('warn', 'CC version fetch failed, keeping current', {
